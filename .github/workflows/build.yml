@@ -1,0 +1,30 @@
+# Runs every check and builds the installer for each push. The installer is attached to the run for 14 days.
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Keep the compiler for the next run
+        uses: actions/cache@v4
+        with:
+          path: compiler
+          key: compiler-${{ hashFiles('tools/Get-Compiler.ps1') }}
+      - name: Test and build
+        shell: powershell
+        run: .\Build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BattRing-installer
+          path: build/*.msi
+          retention-days: 14
+          if-no-files-found: error
