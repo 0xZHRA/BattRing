@@ -6,7 +6,7 @@
 
 static std::atomic<bool> vendorReceivers=false;
 
-enum class Vendor {None,Logitech,Razer,NovaHeadset,ArctisHeadset,AeroxMouse};
+enum class Vendor {None,Logitech,Razer,NovaHeadset,ArctisHeadset,AeroxMouse,Kysona};
 struct VendorInterface { Vendor vendor=Vendor::None; unsigned product=0; wstring path; };
 struct VendorReading { int index=0; wstring name; int level=-1; bool charging=false; };
 
@@ -25,6 +25,8 @@ static Vendor vendorFor(unsigned vendor,unsigned product,HIDP_CAPS const& caps) 
             return Vendor::ArctisHeadset;
         if(caps.UsagePage>=0xff00 && caps.OutputReportByteLength>=3 && oneOf(product,{0x1838,0x1878}))return Vendor::AeroxMouse;
     }
+    if(vendor==0x3554 && product==0xf5d5 && caps.UsagePage==0xff02 && caps.Usage==2 &&
+       caps.InputReportByteLength==17 && caps.OutputReportByteLength==17)return Vendor::Kysona;
     return Vendor::None;
 }
 
@@ -61,6 +63,19 @@ static VendorReading aeroxBattery(BYTE value) {
     const int level=((value&0x7f)-1)*5;
     if(level>=0&&level<=100)r.level=level;
     r.charging=(value&0x80)!=0;
+    return r;
+}
+static BYTE kysonaChecksum(BYTE const* report) {
+    BYTE sum=0;
+    for(int i=0;i<16;++i)sum+=report[i];
+    return BYTE(0x55-sum);
+}
+static VendorReading kysonaBattery(BYTE const* reply) {
+    VendorReading r;
+    if(reply[0]!=8 || reply[1]!=4 || reply[16]!=kysonaChecksum(reply) || reply[5]!=2 || reply[6]>100 || reply[7]>1)return r;
+    r.name=L"Kysona M600";
+    r.level=reply[6];
+    r.charging=reply[7]==1;
     return r;
 }
 
@@ -150,13 +165,32 @@ static std::vector<VendorReading> askSteelSeries(HANDLE file,VendorInterface con
     return r.level>=0?std::vector{r}:std::vector<VendorReading>{};
 }
 
+static std::vector<VendorReading> askKysona(HANDLE file) {
+    auto call=[&](BYTE command,DWORD timeout) {
+        std::vector<BYTE> request(17);
+        request[0]=8;request[1]=command;
+        request[16]=kysonaChecksum(request.data());
+        return ask(file,request,17,timeout,[&](auto const& r){
+            return r.size()==17&&r[0]==8&&r[1]==command&&r[16]==kysonaChecksum(r.data());
+        });
+    };
+    auto online=call(3,300);
+    if(online.empty()||online[6]!=1)return {};
+    Sleep(20);
+    auto power=call(4,600);
+    if(power.empty())return {};
+    auto r=kysonaBattery(power.data());
+    return r.level>=0?std::vector{r}:std::vector<VendorReading>{};
+}
+
 // Asks at most once a minute, so a sleeping mouse isn't kept awake. An answer counts as live until the next one is due.
 static std::vector<VendorReading> vendorBatteries(VendorInterface const& i) {
     struct Memory { Tick asked=0,answered=0; std::vector<VendorReading> readings; };
     static std::map<wstring,Memory> memory;
     auto& m=memory[i.path];
-    const Tick now=sampleTime();
-    if(!recent(now,m.asked,60000)) {
+    Tick now=sampleTime();
+    const Tick interval=i.vendor==Vendor::Kysona&&m.readings.empty()?5000:60000;
+    if(!recent(now,m.asked,interval)) {
         m.asked=now;
         const DWORD access=i.vendor==Vendor::Razer?0:GENERIC_READ|GENERIC_WRITE;
         Handle file(CreateFileW(i.path.c_str(),access,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
@@ -168,9 +202,11 @@ static std::vector<VendorReading> vendorBatteries(VendorInterface const& i) {
             if(HidD_GetPreparsedData(file,&data)){HidP_GetCaps(data,&caps);HidD_FreePreparsedData(data);}
             if(i.vendor==Vendor::Logitech)fresh=askLogitech(file);
             else if(i.vendor==Vendor::Razer)fresh=askRazer(file,i.product);
+            else if(i.vendor==Vendor::Kysona)fresh=askKysona(file);
             else if(caps.OutputReportByteLength>=3&&caps.InputReportByteLength>=3)fresh=askSteelSeries(file,i,caps);
         }
-        if(!fresh.empty()){m.readings=std::move(fresh);m.answered=sampleTime();}
+        now=sampleTime();
+        if(!fresh.empty()){m.readings=std::move(fresh);m.answered=now;}
     }
     if(!recent(now,m.answered,150000))m.readings.clear();
     return m.readings;

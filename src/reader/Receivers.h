@@ -168,9 +168,12 @@ static void collectHid(std::map<wstring,UsbGroup>& groups) {
             if (!group.bluetooth && hw.VendorID==0x1d57 && hw.ProductID==0xfa60 && caps.UsagePage==10 &&
                 caps.InputReportByteLength==5 && !caps.OutputReportByteLength && !caps.FeatureReportByteLength)
                 group.mousePath=path;
-            if(!group.bluetooth && vendorReceivers)
-                if(auto vendor=vendorFor(hw.VendorID,hw.ProductID,caps);vendor!=Vendor::None)
+            if(!group.bluetooth)
+                if(auto vendor=vendorFor(hw.VendorID,hw.ProductID,caps);
+                   vendor==Vendor::Kysona||(vendorReceivers&&vendor!=Vendor::None)) {
                     group.vendors.push_back({vendor,hw.ProductID,path});
+                    if(vendor==Vendor::Kysona)group.name=L"Kysona M600";
+                }
         }
         HidD_FreePreparsedData(data);
     }
@@ -295,7 +298,8 @@ static void addReceivers(std::map<wstring,Device>& devices) {
     collectHid(groups);
     std::erase_if(states,[&](auto const& item){return !groups.contains(item.first);});
     receiverNeedsPolling=std::any_of(groups.begin(),groups.end(),[](auto const& row){
-        return !row.second.hyperPath.empty()||!row.second.mousePath.empty();});
+        return !row.second.hyperPath.empty()||!row.second.mousePath.empty()||
+               std::any_of(row.second.vendors.begin(),row.second.vendors.end(),[](auto const& v){return v.vendor==Vendor::Kysona;});});
     for (auto const& [key,g]:groups) {
         if(g.radio)continue;
         if(g.bluetooth){
@@ -307,17 +311,19 @@ static void addReceivers(std::map<wstring,Device>& devices) {
             continue;
         }
         bool answered=false;
+        const bool hasKysona=std::any_of(g.vendors.begin(),g.vendors.end(),[](auto const& v){return v.vendor==Vendor::Kysona;});
         for(auto const& i:g.vendors)for(auto const& r:vendorBatteries(i)) {
             // A Logitech receiver can serve six devices. They need rows of their own.
             auto& d=devices[r.index?key+L"/"+std::to_wstring(r.index):key];
             d.name=!r.name.empty()?cleanName(r.name):!g.name.empty()?g.name:L"Wireless device";
             d.kind=g.audio||g.headset?L'H':g.keyboard&&!g.mouse?L'K':L'M';
             d.level=r.level;d.charging=r.charging;
+            if(i.vendor==Vendor::Kysona)states[key].last.report(r.level);
             answered=true;
         }
         if(answered)continue;
         bool wireless=(g.audio || g.hid || g.headset || g.mouse || g.keyboard) && wirelessName(g.name);
-        if (!wireless && g.level<0 && g.hyperPath.empty() && g.mousePath.empty()) {
+        if (!wireless && !hasKysona && g.level<0 && g.hyperPath.empty() && g.mousePath.empty()) {
             // A Windows battery child can identify a USB peripheral even
             // without a wireless marketing name. Hide this marker on its own.
             auto& marker=devices[key];marker.hardware=g.hardware;
@@ -334,7 +340,7 @@ static void addReceivers(std::map<wstring,Device>& devices) {
         d.hardware=g.hardware;
         d.name=!g.name.empty()?g.name:!g.hyperPath.empty()?L"HyperX headset":!g.mousePath.empty()?L"Attack Shark receiver":
                g.controller?L"Game controller":g.keyboard?L"Keyboard":g.mouse?L"Mouse":g.audio?L"Audio device":L"USB device";
-        d.receiverOnly=wireless && g.level<0 && g.hyperPath.empty() && g.mousePath.empty();
+        d.receiverOnly=(wireless||hasKysona) && g.level<0 && g.hyperPath.empty() && g.mousePath.empty() && state.last.value<0;
         if (g.level>=0) d.level=g.level;
         if (!g.mousePath.empty() && state.lastSignal) d.name=sampleTime()>state.lastSignal+45000 ? L"Attack Shark receiver" : L"Attack Shark";
         if (state.last.value>=0) d.reported=state.last;

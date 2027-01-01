@@ -385,6 +385,17 @@ int main(){
     check(novaBattery(0x2202,nova).level==75&&!novaBattery(0x2202,nova).charging&&novaBattery(0x2202,novaOff).level==-1&&
           novaBattery(0x227e,novaPercent).level==64&&novaBattery(0x227e,novaPercent).charging,"Arctis Nova");
     check(aeroxBattery(0x8b).level==50&&aeroxBattery(0x8b).charging&&aeroxBattery(0).level==-1,"Aerox");
+    HIDP_CAPS ky{};ky.UsagePage=0xff02;ky.Usage=2;ky.InputReportByteLength=ky.OutputReportByteLength=17;
+    check(vendorFor(0x3554,0xf5d5,ky)==Vendor::Kysona&&vendorFor(0x3554,0xf57c,ky)==Vendor::None,"Kysona interface");
+    ky.InputReportByteLength=8;check(vendorFor(0x3554,0xf5d5,ky)==Vendor::None,"Kysona wrong report size");
+    BYTE kysona[17]{8,4,0,0,0,2,0x2d,0,0x0e,0xe2,0,0,0,0,0,0,0x2a};
+    check(kysonaBattery(kysona).level==45&&!kysonaBattery(kysona).charging&&kysonaBattery(kysona).name==L"Kysona M600","Kysona captured frame");
+    kysona[7]=1;kysona[16]=kysonaChecksum(kysona);
+    check(kysonaBattery(kysona).level==45&&kysonaBattery(kysona).charging,"Kysona charging");
+    kysona[6]=101;kysona[16]=kysonaChecksum(kysona);check(kysonaBattery(kysona).level==-1,"Kysona invalid percent");
+    kysona[6]=45;kysona[16]=kysonaChecksum(kysona)^1;check(kysonaBattery(kysona).level==-1,"Kysona bad checksum");
+    kysona[5]=0;kysona[16]=kysonaChecksum(kysona);check(kysonaBattery(kysona).level==-1,"Kysona disconnected");
+    kysona[5]=2;kysona[1]=3;kysona[16]=kysonaChecksum(kysona);check(kysonaBattery(kysona).level==-1,"Kysona wrong command");
     // When to listen to AirPods, and which sources can rest.
     samples={};connected.clear();headsets.clear();recentPairs.clear();sourceOwners.clear();podsChanged=0;testTime+=100000;
     check(!shouldListen(testTime),"no AirPods, no listening");
